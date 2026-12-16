@@ -10,18 +10,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from .serializers import RfidScanSerializer
-
-def kirim_wa_gateway(number, message):
-    url = "http://localhost:3001/send-message"
-    data = {"number": str(number), "message": message}
-    try:
-        response = requests.post(url, json=data, timeout=5)
-        return response.status_code == 200
-    except Exception as e:
-        print(f"DEBUG: Koneksi ke Node.js Gagal: {e}")
-        return False
-
-# ... (bagian import tetap sama) ...
+from .wa_service import kirim_wa_gateway, kirim_wa_broadcast
 
 class RfidScanView(APIView):
     def post(self, request):
@@ -265,7 +254,16 @@ class RfidScanView(APIView):
             # Kirim WA Gateway
             nomor_hp = getattr(siswa, 'no_telepon', None)
             if nomor_hp:
-                isi_wa = f"Halo, {siswa.nama} berhasil absen Masuk jam {time_str} ({status_kehadiran})."
+                isi_wa = (
+                    f"Assalamu'alaikum Wr. Wb.\n\n"
+                    f"Pemberitahuan Absensi:\n"
+                    f"Nama: *{siswa.nama}*\n"
+                    f"Kelas: *{nama_kelas}*\n"
+                    f"Status: *Absen Masuk ({status_kehadiran})*\n"
+                    f"Waktu: *{time_str} WIB*\n\n"
+                    f"Terima kasih.\n"
+                    f"_Sistem Absensi Digital Al-Wafa_"
+                )
                 kirim_wa_gateway(nomor_hp, isi_wa)
 
             return Response({

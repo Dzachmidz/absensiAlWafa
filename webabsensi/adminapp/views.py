@@ -6,8 +6,8 @@ from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import AuthenticationForm
 from userapp.models import Siswa, Absensi, RfidLog, Kelas, JadwalSesi, JadwalKhusus
-from userapp.views import kirim_wa_gateway
-from django.db import models
+from userapp.wa_service import kirim_wa_gateway, kirim_wa_broadcast
+from django.db import models, transaction
 from django.utils import timezone
 import datetime
 import openpyxl
@@ -257,9 +257,8 @@ def dashboard_view(request):
                     f"_Pondok Pesantren / Sekolah Al-Wafa_"
                 )
 
-                for s in target_siswa:
-                    if kirim_wa_gateway(s.no_telepon, pesan_broadcast):
-                        wa_sent_count += 1
+                nomor_targets = list(target_siswa.values_list('no_telepon', flat=True))
+                wa_sent_count = kirim_wa_broadcast(nomor_targets, pesan_broadcast)
 
             msg_sukses = f"Jadwal pulang khusus berhasil diatur (Mulai jam {jam_pulang_mulai})."
             if broadcast_wa:
@@ -606,10 +605,10 @@ def registrasi_rfid_view(request):
 
         if action == 'check':
             # Logic Pengecekan Kartu
-            rfid_check = request.POST.get('rfid_uid')
+            rfid_check = (request.POST.get('rfid_uid') or '').strip()
             if rfid_check:
                 try:
-                    siswa = Siswa.objects.get(rfid_uid=rfid_check)
+                    siswa = Siswa.objects.select_related('kelas').get(rfid_uid=rfid_check)
                     check_result = {
                         'status': 'registered',
                         'siswa': siswa,
@@ -625,9 +624,65 @@ def registrasi_rfid_view(request):
                     }
                     messages.info(
                         request, "Kartu belum terdaftar. Bisa digunakan.")
+        elif action == 'unlink':
+            # Lepas kartu RFID dari siswa yang salah
+            source_id = request.POST.get('source_siswa_id')
+            try:
+                siswa_lama = Siswa.objects.get(id=source_id)
+                uid_lama = siswa_lama.rfid_uid
+                if not uid_lama:
+                    messages.warning(request, f"{siswa_lama.nama} memang belum memiliki kartu RFID.")
+                else:
+                    siswa_lama.rfid_uid = None
+                    siswa_lama.save(update_fields=['rfid_uid'])
+                    messages.success(
+                        request,
+                        f"Kartu RFID ({uid_lama}) berhasil dilepas dari {siswa_lama.nama}. "
+                        f"Kartu kini tersedia untuk didaftarkan ke siswa lain."
+                    )
+                return redirect('registrasi_rfid')
+            except Siswa.DoesNotExist:
+                messages.error(request, "Data siswa pemilik kartu tidak ditemukan.")
+        elif action == 'transfer':
+            # Pindahkan kartu RFID langsung ke siswa lain dalam 1 transaksi atomik
+            source_id = request.POST.get('source_siswa_id')
+            target_id = request.POST.get('target_siswa_id')
+            if not source_id or not target_id:
+                messages.error(request, "Pilih siswa tujuan terlebih dahulu untuk memindahkan kartu.")
+            elif str(source_id) == str(target_id):
+                messages.warning(request, "Siswa tujuan sama dengan pemilik kartu saat ini.")
+            else:
+                try:
+                    with transaction.atomic():
+                        siswa_lama = Siswa.objects.select_for_update().get(id=source_id)
+                        siswa_baru = Siswa.objects.select_for_update().get(id=target_id)
+                        uid_pindah = siswa_lama.rfid_uid
+                        if not uid_pindah:
+                            messages.error(request, f"{siswa_lama.nama} tidak memiliki kartu RFID untuk dipindahkan.")
+                        elif siswa_baru.rfid_uid:
+                            messages.error(
+                                request,
+                                f"{siswa_baru.nama} sudah memiliki kartu RFID ({siswa_baru.rfid_uid}). "
+                                f"Lepas kartu miliknya terlebih dahulu sebelum memindahkan."
+                            )
+                        else:
+                            siswa_lama.rfid_uid = None
+                            siswa_lama.save(update_fields=['rfid_uid'])
+                            siswa_baru.rfid_uid = uid_pindah
+                            siswa_baru.save(update_fields=['rfid_uid'])
+                            messages.success(
+                                request,
+                                f"Kartu RFID ({uid_pindah}) berhasil dipindahkan dari "
+                                f"{siswa_lama.nama} ke {siswa_baru.nama}."
+                            )
+                            return redirect('registrasi_rfid')
+                except Siswa.DoesNotExist:
+                    messages.error(request, "Data siswa asal atau tujuan tidak ditemukan.")
+                except Exception as e:
+                    messages.error(request, f"Gagal memindahkan kartu: {e}")
         else:
             # Logic Registrasi (Existing / Baru)
-            rfid_uid = request.POST.get('rfid_uid')
+            rfid_uid = (request.POST.get('rfid_uid') or '').strip()
             siswa_id = request.POST.get('siswa_id')  # ID Siswa Existing
 
             # Opsi 1: Link ke siswa existing
@@ -708,6 +763,8 @@ def edit_siswa_view(request, id):
         nik = request.POST.get('nik')
         kelas_id = request.POST.get('kelas_id')
         no_telepon = request.POST.get('no_telepon')
+        rfid_uid = (request.POST.get('rfid_uid') or '').strip()
+        hapus_rfid = request.POST.get('hapus_rfid') == '1'
         foto = request.FILES.get('foto')
         hapus_foto = request.POST.get('hapus_foto') == '1'
 
@@ -716,6 +773,13 @@ def edit_siswa_view(request, id):
             if Siswa.objects.exclude(id=id).filter(nik=nik).exists():
                 messages.error(
                     request, f"NIK/NIS {nik} sudah digunakan siswa lain.")
+            elif not hapus_rfid and rfid_uid and Siswa.objects.exclude(id=id).filter(rfid_uid=rfid_uid).exists():
+                pemilik = Siswa.objects.exclude(id=id).filter(rfid_uid=rfid_uid).first()
+                messages.error(
+                    request,
+                    f"RFID UID {rfid_uid} sudah digunakan oleh {pemilik.nama}. "
+                    f"Lepas kartu dari siswa tersebut terlebih dahulu."
+                )
             else:
                 kelas_obj = None
                 if kelas_id:
@@ -725,6 +789,10 @@ def edit_siswa_view(request, id):
                 siswa.nik = nik
                 siswa.kelas = kelas_obj
                 siswa.no_telepon = no_telepon
+                if hapus_rfid or not rfid_uid:
+                    siswa.rfid_uid = None
+                else:
+                    siswa.rfid_uid = rfid_uid
                 if hapus_foto:
                     if siswa.foto:
                         siswa.foto.delete(save=False)

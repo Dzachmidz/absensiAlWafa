@@ -6,7 +6,7 @@ from .models import Siswa, Absensi
 class SiswaAdmin(admin.ModelAdmin):
     list_display = ('nama', 'nik', 'kelas', 'no_telepon',
                     'rfid_uid', 'created_at')
-    search_fields = ('nama', 'nik', 'rfid_uid', 'kelas')
+    search_fields = ('nama', 'nik', 'rfid_uid', 'kelas__nama_kelas')
     list_filter = ('kelas', 'created_at')
     ordering = ('nama',)
 

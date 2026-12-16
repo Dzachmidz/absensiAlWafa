@@ -24,10 +24,15 @@ client.on('ready', () => {
 });
 
 // Endpoint untuk menerima perintah kirim pesan dari Django
+const WA_GATEWAY_SECRET = process.env.WA_GATEWAY_SECRET || '';
+
 app.post('/send-message', async (req, res) => {
+    if (WA_GATEWAY_SECRET && req.headers['x-api-key'] !== WA_GATEWAY_SECRET) {
+        return res.status(401).json({ status: false, error: 'Unauthorized' });
+    }
     const { number, message } = req.body;
     try {
-        let clean_no = number.replace(/[^0-9]/g, "");
+        let clean_no = String(number || '').replace(/[^0-9]/g, "");
         if (clean_no.startsWith('0')) clean_no = '62' + clean_no.slice(1);
         const chatId = clean_no + "@c.us";
         
@@ -40,5 +45,6 @@ app.post('/send-message', async (req, res) => {
     }
 });
 
+const PORT = process.env.PORT || 3001;
 client.initialize();
-app.listen(3001, () => console.log("Gateway berjalan di port 3001"));
+app.listen(PORT, () => console.log(`Gateway berjalan di port ${PORT}`));

@@ -200,6 +200,16 @@ else:
         'staticfiles': {'BACKEND': _STATICFILES_STORAGE},
     }
 
+# ---------- WhatsApp Gateway (Vercel / Cloud Ready) ----------
+# Pilihan WA_PROVIDER: 'fonnte', 'starsender', atau 'custom'.
+# Jika dikosongkan, sistem otomatis mendeteksi berdasarkan token/URL yang tersedia.
+WA_PROVIDER = os.environ.get('WA_PROVIDER', '').strip().lower()
+FONNTE_TOKEN = os.environ.get('FONNTE_TOKEN', os.environ.get('WA_API_TOKEN', '')).strip()
+STARSENDER_API_KEY = os.environ.get('STARSENDER_API_KEY', '').strip()
+WA_GATEWAY_URL = os.environ.get('WA_GATEWAY_URL', '').strip()
+WA_GATEWAY_SECRET = os.environ.get('WA_GATEWAY_SECRET', '').strip()
+WA_BROADCAST_DELAY = os.environ.get('WA_BROADCAST_DELAY', '3-8').strip()
+
 # Default primary key field type
 # https://docs.djangoproject.com/en/4.2/ref/settings/#default-auto-field
 
