@@ -35,6 +35,73 @@
   </div>
 </div>
 
+<!-- Card Status WhatsApp Gateway & Tes Kirim WA -->
+<div class="admin-card animate-fade-in-up mb-6">
+  <div class="admin-card-header flex flex-wrap items-center justify-between gap-3">
+    <div class="flex items-center gap-3">
+      <div class="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 {% if wa_status.configured %}bg-green-100 text-green-600{% else %}bg-amber-100 text-amber-600{% endif %}">
+        <i class="fab fa-whatsapp text-xl"></i>
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <h3 class="text-indigo-900 font-bold">WhatsApp Gateway</h3>
+          {% if wa_status.configured %}
+          <span class="badge badge-success text-[11px] flex items-center gap-1">
+            <span class="w-2 h-2 rounded-full bg-green-500 inline-block"></span>
+            Aktif ({{ wa_status.provider_label }})
+          </span>
+          {% else %}
+          <span class="badge badge-warning text-[11px] flex items-center gap-1">
+            <span class="w-2 h-2 rounded-full bg-amber-500 inline-block"></span>
+            Belum Dikonfigurasi
+          </span>
+          {% endif %}
+        </div>
+        <p class="text-xs text-gray-500 mt-0.5">{{ wa_status.detail }}</p>
+      </div>
+    </div>
+    <button type="button" onclick="openModal('modalTestWa')" class="btn btn-success text-xs py-2 px-3">
+      <i class="fab fa-whatsapp"></i> Tes Kirim WA
+    </button>
+  </div>
+</div>
+
+<!-- Modal Tes Kirim WA -->
+<div id="modalTestWa" class="modal-overlay hidden" onclick="closeModalOnOverlay(event, 'modalTestWa')">
+  <div class="modal-content" onclick="event.stopPropagation()">
+    <div class="modal-header">
+      <h3><i class="fab fa-whatsapp mr-2 text-green-600"></i> Tes Kirim Pesan WhatsApp</h3>
+      <button class="modal-close" onclick="closeModal('modalTestWa')">
+        <i class="fas fa-times"></i>
+      </button>
+    </div>
+    <form method="POST">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="test_wa">
+      <div class="modal-body space-y-4">
+        <div class="p-3 rounded-lg text-xs {% if wa_status.configured %}bg-green-50 border border-green-200 text-green-800{% else %}bg-amber-50 border border-amber-200 text-amber-800{% endif %}">
+          <strong>Provider Aktif:</strong> {{ wa_status.provider_label }} — {{ wa_status.detail }}
+        </div>
+        <div class="form-group">
+          <label class="form-label font-semibold">Nomor WhatsApp Tujuan</label>
+          <input type="text" name="test_number" required class="form-input" placeholder="Contoh: 081234567890">
+          <p class="text-xs text-gray-500 mt-1">Masukkan nomor WA Anda sendiri untuk memastikan pesan masuk dengan benar.</p>
+        </div>
+        <div class="form-group">
+          <label class="form-label font-semibold">Isi Pesan Uji Coba (Opsional)</label>
+          <textarea name="test_message" rows="3" class="form-input" placeholder="Kosongkan untuk memakai pesan uji coba standar"></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" onclick="closeModal('modalTestWa')" class="btn btn-outline">Batal</button>
+        <button type="submit" class="btn btn-success">
+          <i class="fas fa-paper-plane mr-1"></i> Kirim Pesan Tes
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- Card Jadwal Pulang Khusus / Event Hari Ini -->
 <div class="admin-card animate-fade-in-up mb-6">
   <div class="admin-card-header flex flex-wrap items-center justify-between gap-3">

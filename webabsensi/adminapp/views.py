@@ -6,7 +6,12 @@ from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import AuthenticationForm
 from userapp.models import Siswa, Absensi, RfidLog, Kelas, JadwalSesi, JadwalKhusus
-from userapp.wa_service import kirim_wa_gateway, kirim_wa_broadcast
+from userapp.wa_service import (
+    kirim_wa_gateway,
+    kirim_wa_gateway_detail,
+    kirim_wa_broadcast,
+    get_wa_status,
+)
 from django.db import models, transaction
 from django.utils import timezone
 import datetime
@@ -268,6 +273,24 @@ def dashboard_view(request):
             messages.error(request, f"Gagal menyimpan jadwal khusus: {e}")
         return redirect('dashboard')
 
+    # Handle Tes Kirim WA dari Dashboard
+    if request.method == 'POST' and request.POST.get('action') == 'test_wa':
+        test_number = (request.POST.get('test_number') or '').strip()
+        test_message = (request.POST.get('test_message') or '').strip()
+        if not test_message:
+            test_message = (
+                "Assalamu'alaikum Wr. Wb.\n\n"
+                "Ini adalah pesan uji coba dari *Sistem Absensi Digital Al-Wafa*.\n"
+                "Jika pesan ini diterima, integrasi WhatsApp otomatis sudah aktif dan berjalan normal.\n\n"
+                "_Sistem Absensi Digital Al-Wafa_"
+            )
+        ok, detail = kirim_wa_gateway_detail(test_number, test_message)
+        if ok:
+            messages.success(request, f"Tes WA berhasil dikirim ke {test_number}! ({detail})")
+        else:
+            messages.error(request, f"Tes WA gagal: {detail}")
+        return redirect('dashboard')
+
     # Handle Hapus / Nonaktifkan Jadwal Khusus
     if request.method == 'POST' and request.POST.get('action') == 'hapus_jadwal_khusus':
         jadwal_id = request.POST.get('jadwal_id')
@@ -302,6 +325,7 @@ def dashboard_view(request):
         'jadwal_khusus_hari_ini': jadwal_khusus_hari_ini,
         'daftar_kelas': daftar_kelas,
         'jenjang_choices': Kelas.JENJANG_CHOICES,
+        'wa_status': get_wa_status(),
     }
     return render(request, 'dashboardadmin.html', context)
 
@@ -993,16 +1017,19 @@ def absensi_manual_view(request):
 
     if request.method == 'POST':
         siswa_id = request.POST.get('siswa_id')
+        kirim_wa = request.POST.get('kirim_wa') == '1'
         try:
-            siswa = Siswa.objects.get(id=siswa_id)
+            siswa = Siswa.objects.select_related('kelas').get(id=siswa_id)
 
             # Logika Absensi (Diadaptasi dari RfidScanView untuk Multi-Session)
             now_aware = timezone.localtime(timezone.now())
             current_time = now_aware.time()
+            time_str = current_time.strftime('%H:%M')
             today = now_aware.date()
 
             # Ambil Jadwal dari KELAS siswa tersebut
             kelas_siswa = siswa.kelas
+            nama_kelas = str(kelas_siswa) if kelas_siswa else "-"
 
             # Cek Sesi
             sessions = kelas_siswa.sesi_jadwal.all() if kelas_siswa else []
@@ -1011,6 +1038,7 @@ def absensi_manual_view(request):
 
             msg = ""
             status_type = "success"
+            wa_note = ""
 
             # 1. Logic PULANG (Jika ada open absensi)
             if open_absensi:
@@ -1028,21 +1056,40 @@ def absensi_manual_view(request):
                     j_pulang_akhir = datetime.time(17, 0)
                     nama_sesi = ""
 
-                # Manual override: Admin boleh memulangkan kapan saja (warning jika terlalu cepat?)
-                # Tapi untuk konsistensi status, kita cek:
-
+                # Manual override: Admin boleh memulangkan kapan saja
                 status_pulang = ""
-                # Cek jika terlalu cepat? (Optional)
+                keterangan_pulang = "Tepat Waktu"
+                alasan_info = "Sesuai Jadwal Kepulangan (Input Admin)"
                 if current_time < j_pulang_mulai:
-                    # Early departure
                     status_pulang = " (Pulang Cepat)"
+                    keterangan_pulang = "Pulang Cepat"
+                    alasan_info = "Izin / Pulang Lebih Awal (Input Admin)"
                 elif current_time > j_pulang_akhir:
                     status_pulang = " (Telat Jemput)"
+                    keterangan_pulang = "Telat Jemput"
+                    alasan_info = "Penjemputan melebihi batas jadwal (Input Admin)"
 
                 open_absensi.jam_keluar = current_time
                 open_absensi.save()
 
-                msg = f"Absen Pulang Berhasil: {siswa.nama} ({nama_sesi}){status_pulang}"
+                if kirim_wa and getattr(siswa, 'no_telepon', None):
+                    isi_wa = (
+                        f"Assalamu'alaikum Wr. Wb.\n\n"
+                        f"Pemberitahuan Absensi:\n"
+                        f"Nama: *{siswa.nama}*\n"
+                        f"Kelas: *{nama_kelas}*\n"
+                        f"Status: *Absen Pulang ({keterangan_pulang})*\n"
+                        f"Waktu: *{time_str} WIB*\n"
+                        f"Keterangan/Alasan: *{alasan_info}*\n\n"
+                        f"Terima kasih.\n"
+                        f"_Sistem Absensi Digital Al-Wafa_"
+                    )
+                    if kirim_wa_gateway(siswa.no_telepon, isi_wa):
+                        wa_note = " — Notif WA terkirim."
+                    else:
+                        wa_note = " — Notif WA tidak terkirim."
+
+                msg = f"Absen Pulang Berhasil: {siswa.nama} ({nama_sesi}){status_pulang}{wa_note}"
 
             # 2. Logic MASUK
             else:
@@ -1096,7 +1143,24 @@ def absensi_manual_view(request):
                         sesi=real_sesi_obj
                     )
 
-                    msg = f"Absen Masuk Berhasil: {siswa.nama} ({c_nama_sesi}) - {status_kehadiran}"
+                    if kirim_wa and getattr(siswa, 'no_telepon', None):
+                        isi_wa = (
+                            f"Assalamu'alaikum Wr. Wb.\n\n"
+                            f"Pemberitahuan Absensi:\n"
+                            f"Nama: *{siswa.nama}*\n"
+                            f"Kelas: *{nama_kelas}*\n"
+                            f"Status: *Absen Masuk ({status_kehadiran})*\n"
+                            f"Waktu: *{time_str} WIB*\n\n"
+                            f"Terima kasih.\n"
+                            f"_Sistem Absensi Digital Al-Wafa_"
+                        )
+                        if kirim_wa_gateway(siswa.no_telepon, isi_wa):
+                            wa_note = " — Notif WA terkirim."
+                        else:
+                            wa_note = " — Notif WA tidak terkirim."
+
+                    sesi_label = f" ({c_nama_sesi})" if c_nama_sesi else ""
+                    msg = f"Absen Masuk Berhasil: {siswa.nama}{sesi_label} - {status_kehadiran}{wa_note}"
                 else:
                     msg = "Tidak ditemukan jadwal sesi aktif atau siswa sudah absen semua sesi."
                     status_type = "warning"

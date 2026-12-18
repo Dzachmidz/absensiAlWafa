@@ -75,11 +75,48 @@ def _get_wa_config():
     }
 
 
+def get_wa_status():
+    """Ringkasan status konfigurasi WA Gateway untuk ditampilkan di Dashboard Admin.
+    Tidak pernah mengembalikan token/secret.
+    """
+    cfg = _get_wa_config()
+    provider = cfg['provider']
+
+    if provider == 'fonnte' and cfg['fonnte_token']:
+        return {
+            'configured': True,
+            'provider': 'fonnte',
+            'provider_label': 'Fonnte',
+            'detail': 'Token Fonnte terkonfigurasi dan siap mengirim notifikasi otomatis.',
+        }
+    if provider == 'starsender' and cfg['starsender_key']:
+        return {
+            'configured': True,
+            'provider': 'starsender',
+            'provider_label': 'StarSender',
+            'detail': 'API Key StarSender terkonfigurasi dan siap mengirim notifikasi otomatis.',
+        }
+    if provider == 'custom' and cfg['gateway_url']:
+        return {
+            'configured': True,
+            'provider': 'custom',
+            'provider_label': 'Custom Gateway',
+            'detail': f"Menggunakan endpoint custom ({cfg['gateway_url']}).",
+        }
+    return {
+        'configured': False,
+        'provider': '',
+        'provider_label': 'Belum Aktif',
+        'detail': 'Tambahkan FONNTE_TOKEN di Environment Variables Vercel (atau .env lokal) lalu redeploy.',
+    }
+
+
 def _send_fonnte(target_str, message, token, delay=None, timeout=10):
-    """Kirim pesan tunggal atau massal via Fonnte REST API."""
+    """Kirim pesan tunggal atau massal via Fonnte REST API. Mengembalikan (ok, info)."""
     if not token:
-        print("DEBUG WA (Fonnte): FONNTE_TOKEN belum dikonfigurasi.")
-        return False
+        msg = "FONNTE_TOKEN belum dikonfigurasi."
+        print(f"DEBUG WA (Fonnte): {msg}")
+        return False, msg
 
     payload = {
         'target': target_str,
@@ -97,26 +134,31 @@ def _send_fonnte(target_str, message, token, delay=None, timeout=10):
             timeout=timeout,
         )
         if response.status_code != 200:
-            print(f"DEBUG WA (Fonnte) HTTP {response.status_code}: {response.text[:200]}")
-            return False
+            msg = f"HTTP {response.status_code} dari Fonnte: {response.text[:150]}"
+            print(f"DEBUG WA (Fonnte) {msg}")
+            return False, msg
         try:
             body = response.json()
             if body.get('status') is False:
-                print(f"DEBUG WA (Fonnte) ditolak: {body.get('reason', body)}")
-                return False
+                reason = body.get('reason') or str(body)
+                print(f"DEBUG WA (Fonnte) ditolak: {reason}")
+                return False, f"Fonnte menolak pengiriman: {reason}"
+            detail = body.get('detail') or 'Pesan berhasil diproses Fonnte.'
+            return True, str(detail)
         except ValueError:
-            pass
-        return True
+            return True, 'Pesan berhasil dikirim via Fonnte.'
     except Exception as e:
+        msg = f"Gagal menghubungi server Fonnte: {e}"
         print(f"DEBUG WA (Fonnte) Error: {e}")
-        return False
+        return False, msg
 
 
 def _send_starsender(clean_no, message, api_key, timeout=10):
-    """Kirim pesan via StarSender REST API."""
+    """Kirim pesan via StarSender REST API. Mengembalikan (ok, info)."""
     if not api_key:
-        print("DEBUG WA (StarSender): STARSENDER_API_KEY belum dikonfigurasi.")
-        return False
+        msg = "STARSENDER_API_KEY belum dikonfigurasi."
+        print(f"DEBUG WA (StarSender): {msg}")
+        return False, msg
 
     try:
         response = requests.post(
@@ -133,26 +175,30 @@ def _send_starsender(clean_no, message, api_key, timeout=10):
             timeout=timeout,
         )
         if response.status_code != 200:
-            print(f"DEBUG WA (StarSender) HTTP {response.status_code}: {response.text[:200]}")
-            return False
+            msg = f"HTTP {response.status_code} dari StarSender: {response.text[:150]}"
+            print(f"DEBUG WA (StarSender) {msg}")
+            return False, msg
         try:
             body = response.json()
             if body.get('success') is False or body.get('status') is False:
-                print(f"DEBUG WA (StarSender) ditolak: {body}")
-                return False
+                reason = body.get('message') or str(body)
+                print(f"DEBUG WA (StarSender) ditolak: {reason}")
+                return False, f"StarSender menolak pengiriman: {reason}"
         except ValueError:
             pass
-        return True
+        return True, 'Pesan berhasil dikirim via StarSender.'
     except Exception as e:
+        msg = f"Gagal menghubungi StarSender: {e}"
         print(f"DEBUG WA (StarSender) Error: {e}")
-        return False
+        return False, msg
 
 
 def _send_custom(clean_no, message, gateway_url, secret='', timeout=8):
-    """Kirim pesan ke Node.js Wa-gateaway sendiri (VPS / Railway / Tunnel / Lokal)."""
+    """Kirim pesan ke Node.js Wa-gateaway sendiri. Mengembalikan (ok, info)."""
     if not gateway_url:
-        print("DEBUG WA (Custom): WA_GATEWAY_URL belum dikonfigurasi.")
-        return False
+        msg = "WA_GATEWAY_URL belum dikonfigurasi."
+        print(f"DEBUG WA (Custom): {msg}")
+        return False, msg
 
     headers = {'Content-Type': 'application/json'}
     if secret:
@@ -165,24 +211,28 @@ def _send_custom(clean_no, message, gateway_url, secret='', timeout=8):
             json={'number': clean_no, 'message': message},
             timeout=timeout,
         )
-        return response.status_code == 200
+        if response.status_code == 200:
+            return True, f"Pesan berhasil dikirim via Custom Gateway ({gateway_url})."
+        return False, f"Custom Gateway merespons HTTP {response.status_code}: {response.text[:150]}"
     except Exception as e:
+        msg = f"Koneksi ke Custom Gateway gagal: {e}"
         print(f"DEBUG WA (Custom Gateway) Gagal: {e}")
-        return False
+        return False, msg
 
 
-def kirim_wa_gateway(number, message):
-    """Kirim satu pesan WhatsApp menggunakan provider aktif dari env."""
+def kirim_wa_gateway_detail(number, message):
+    """Kirim satu pesan WhatsApp dan kembalikan tuple (berhasil: bool, keterangan: str)."""
     clean_no = normalisasi_nomor_wa(number)
     if not clean_no:
-        return False
+        return False, "Nomor WhatsApp tidak valid (minimal 8 digit angka)."
 
     cfg = _get_wa_config()
     provider = cfg['provider']
 
     if not provider:
-        print("DEBUG WA: Belum ada provider WA aktif (set FONNTE_TOKEN / STARSENDER_API_KEY / WA_GATEWAY_URL).")
-        return False
+        msg = "Belum ada provider WA aktif. Set FONNTE_TOKEN di Environment Variables Vercel / .env."
+        print(f"DEBUG WA: {msg}")
+        return False, msg
 
     if provider == 'fonnte':
         return _send_fonnte(clean_no, message, cfg['fonnte_token'])
@@ -191,8 +241,15 @@ def kirim_wa_gateway(number, message):
     if provider == 'custom':
         return _send_custom(clean_no, message, cfg['gateway_url'], cfg['gateway_secret'])
 
-    print(f"DEBUG WA: Provider '{provider}' tidak dikenali.")
-    return False
+    msg = f"Provider WA '{provider}' tidak dikenali."
+    print(f"DEBUG WA: {msg}")
+    return False, msg
+
+
+def kirim_wa_gateway(number, message):
+    """Kirim satu pesan WhatsApp menggunakan provider aktif dari env (return bool)."""
+    ok, _ = kirim_wa_gateway_detail(number, message)
+    return ok
 
 
 def kirim_wa_broadcast(numbers, message, delay=None):
@@ -230,7 +287,8 @@ def kirim_wa_broadcast(numbers, message, delay=None):
         for i in range(0, len(unique_numbers), batch_size):
             batch = unique_numbers[i:i + batch_size]
             target_str = ','.join(batch)
-            if _send_fonnte(target_str, message, cfg['fonnte_token'], delay=delay_val, timeout=15):
+            ok, _ = _send_fonnte(target_str, message, cfg['fonnte_token'], delay=delay_val, timeout=15)
+            if ok:
                 sent_count += len(batch)
         return sent_count
 
