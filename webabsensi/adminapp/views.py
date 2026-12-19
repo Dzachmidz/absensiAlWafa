@@ -12,6 +12,7 @@ from userapp.wa_service import (
     kirim_wa_broadcast,
     get_wa_status,
 )
+from userapp.schedule_utils import build_class_schedule_slots, pick_active_slot
 from django.db import models, transaction
 from django.utils import timezone
 import datetime
@@ -217,7 +218,7 @@ def logout_view(request):
 
 @login_required(login_url='login')
 def dashboard_view(request):
-    today = datetime.date.today()
+    today = timezone.localdate()
 
     # Handle Set Jadwal Khusus Pulang dari Dashboard
     if request.method == 'POST' and request.POST.get('action') == 'set_jadwal_khusus':
@@ -1031,9 +1032,8 @@ def absensi_manual_view(request):
             kelas_siswa = siswa.kelas
             nama_kelas = str(kelas_siswa) if kelas_siswa else "-"
 
-            # Cek Sesi
-            sessions = kelas_siswa.sesi_jadwal.all() if kelas_siswa else []
-            open_absensi = Absensi.objects.filter(
+            # Cek apakah ada absensi terbuka (belum pulang) hari ini
+            open_absensi = Absensi.objects.select_related('sesi').filter(
                 siswa=siswa, tanggal=today, jam_keluar__isnull=True).first()
 
             msg = ""
@@ -1093,77 +1093,69 @@ def absensi_manual_view(request):
 
             # 2. Logic MASUK
             else:
-                candidate_session = None
-
-                if sessions:
-                    # Cari kandidat sesi
-                    valid_candidates = []
-                    for ses in sessions:
-                        # Untuk manual, kita lebih longgar.
-                        # Jika current_time >= jam_masuk_mulai, bisa dianggap sesi ini.
-                        if ses.jam_masuk_mulai <= current_time:
-                            is_done = Absensi.objects.filter(
-                                siswa=siswa, tanggal=today, sesi=ses).exists()
-                            if not is_done:
-                                valid_candidates.append(ses)
-
-                    valid_candidates.sort(
-                        key=lambda x: x.jam_masuk_mulai, reverse=True)
-                    if valid_candidates:
-                        candidate_session = valid_candidates[0]
+                if not kelas_siswa:
+                    msg = f"Siswa {siswa.nama} belum memiliki kelas. Atur kelas terlebih dahulu di menu Data Siswa."
+                    status_type = "warning"
                 else:
-                    # Default class schedule
-                    if kelas_siswa:
-                        is_done = Absensi.objects.filter(
-                            siswa=siswa, tanggal=today).exists()
-                        if not is_done:
-                            candidate_session = "DEFAULT_CLASS_SCHEDULE"
+                    slots = build_class_schedule_slots(kelas_siswa)
+                    absen_hari_ini = list(Absensi.objects.filter(siswa=siswa, tanggal=today))
+                    completed_sesi_ids = {a.sesi_id for a in absen_hari_ini if a.sesi_id is not None}
+                    reguler_completed = any(a.sesi_id is None for a in absen_hari_ini)
 
-                if candidate_session:
-                    if candidate_session == "DEFAULT_CLASS_SCHEDULE":
-                        j_masuk_akhir = kelas_siswa.jadwal_masuk_akhir
-                        c_nama_sesi = ""
-                        real_sesi_obj = None
-                    else:
-                        j_masuk_akhir = candidate_session.jam_masuk_akhir
-                        c_nama_sesi = candidate_session.nama_sesi
-                        real_sesi_obj = candidate_session
-
-                    if current_time <= j_masuk_akhir:
-                        status_kehadiran = "Tepat Waktu"
-                    else:
-                        status_kehadiran = "Terlambat"
-
-                    Absensi.objects.create(
-                        siswa=siswa,
-                        tanggal=today,
-                        jam_masuk=current_time,
-                        hari=now_aware.strftime("%A"),
-                        status_kehadiran=status_kehadiran,
-                        sesi=real_sesi_obj
+                    active_slot, reason_code, next_slot = pick_active_slot(
+                        slots,
+                        current_time,
+                        completed_sesi_ids=completed_sesi_ids,
+                        reguler_completed=reguler_completed,
                     )
 
-                    if kirim_wa and getattr(siswa, 'no_telepon', None):
-                        isi_wa = (
-                            f"Assalamu'alaikum Wr. Wb.\n\n"
-                            f"Pemberitahuan Absensi:\n"
-                            f"Nama: *{siswa.nama}*\n"
-                            f"Kelas: *{nama_kelas}*\n"
-                            f"Status: *Absen Masuk ({status_kehadiran})*\n"
-                            f"Waktu: *{time_str} WIB*\n\n"
-                            f"Terima kasih.\n"
-                            f"_Sistem Absensi Digital Al-Wafa_"
-                        )
-                        if kirim_wa_gateway(siswa.no_telepon, isi_wa):
-                            wa_note = " — Notif WA terkirim."
-                        else:
-                            wa_note = " — Notif WA tidak terkirim."
+                    if active_slot:
+                        j_masuk_akhir = active_slot['jam_masuk_akhir']
+                        c_nama_sesi = active_slot['nama']
+                        real_sesi_obj = active_slot['sesi_obj']
 
-                    sesi_label = f" ({c_nama_sesi})" if c_nama_sesi else ""
-                    msg = f"Absen Masuk Berhasil: {siswa.nama}{sesi_label} - {status_kehadiran}{wa_note}"
-                else:
-                    msg = "Tidak ditemukan jadwal sesi aktif atau siswa sudah absen semua sesi."
-                    status_type = "warning"
+                        if current_time <= j_masuk_akhir:
+                            status_kehadiran = "Tepat Waktu"
+                        else:
+                            status_kehadiran = "Terlambat"
+
+                        Absensi.objects.create(
+                            siswa=siswa,
+                            tanggal=today,
+                            jam_masuk=current_time,
+                            hari=now_aware.strftime("%A"),
+                            status_kehadiran=status_kehadiran,
+                            sesi=real_sesi_obj
+                        )
+
+                        if kirim_wa and getattr(siswa, 'no_telepon', None):
+                            isi_wa = (
+                                f"Assalamu'alaikum Wr. Wb.\n\n"
+                                f"Pemberitahuan Absensi:\n"
+                                f"Nama: *{siswa.nama}*\n"
+                                f"Kelas: *{nama_kelas}*\n"
+                                f"Status: *Absen Masuk ({status_kehadiran})*\n"
+                                f"Waktu: *{time_str} WIB*\n\n"
+                                f"Terima kasih.\n"
+                                f"_Sistem Absensi Digital Al-Wafa_"
+                            )
+                            if kirim_wa_gateway(siswa.no_telepon, isi_wa):
+                                wa_note = " — Notif WA terkirim."
+                            else:
+                                wa_note = " — Notif WA tidak terkirim."
+
+                        sesi_label = f" ({c_nama_sesi})" if c_nama_sesi else ""
+                        msg = f"Absen Masuk Berhasil: {siswa.nama}{sesi_label} - {status_kehadiran}{wa_note}"
+                    elif reason_code == 'all_done':
+                        msg = f"{siswa.nama} sudah menyelesaikan semua sesi absensi (Masuk & Pulang) hari ini."
+                        status_type = "warning"
+                    elif reason_code == 'too_early' and next_slot:
+                        jam_buka = next_slot['jam_masuk_mulai'].strftime('%H:%M')
+                        msg = f"Belum waktunya absen masuk. Sesi terdekat ({next_slot['nama']}) baru dibuka jam {jam_buka} WIB."
+                        status_type = "warning"
+                    else:
+                        msg = f"Jadwal kelas {nama_kelas} belum tersedia."
+                        status_type = "warning"
 
             # Log Aktivitas Manual
             RfidLog.objects.create(

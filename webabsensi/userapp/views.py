@@ -11,6 +11,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from .serializers import RfidScanSerializer
 from .wa_service import kirim_wa_gateway, kirim_wa_broadcast
+from .schedule_utils import build_class_schedule_slots, pick_active_slot
 
 class RfidScanView(APIView):
     def post(self, request):
@@ -39,48 +40,6 @@ class RfidScanView(APIView):
             nama_kelas = str(siswa.kelas) if siswa.kelas else "-"
             kelas_siswa = siswa.kelas
 
-            # Dapatkan jadwal batas absen (Mendukung sesi jika ada, atau default jadwal kelas)
-            sessions = kelas_siswa.sesi_jadwal.all() if kelas_siswa else []
-            active_session = None
-
-            # 1. Cek apakah ada sesi jadwal
-            if sessions:
-                # Cari sesi yang paling relevan dengan waktu sekarang
-                for ses in sessions:
-                    if ses.jam_masuk_mulai <= current_time <= ses.jam_pulang_akhir:
-                        active_session = ses
-                        break
-                if not active_session:
-                    # Cari sesi terdekat jika di luar rentang
-                    valid_candidates = [s for s in sessions if s.jam_masuk_mulai <= current_time]
-                    if valid_candidates:
-                        valid_candidates.sort(key=lambda x: x.jam_masuk_mulai, reverse=True)
-                        active_session = valid_candidates[0]
-                    else:
-                        active_session = sessions.first()
-
-            # Tentukan batas waktu reguler
-            if active_session:
-                j_masuk_mulai = active_session.jam_masuk_mulai
-                j_masuk_akhir = active_session.jam_masuk_akhir
-                j_pulang_mulai = active_session.jam_pulang_mulai
-                j_pulang_akhir = active_session.jam_pulang_akhir
-                sesi_obj = active_session
-            elif kelas_siswa:
-                j_masuk_mulai = kelas_siswa.jadwal_masuk_mulai
-                j_masuk_akhir = kelas_siswa.jadwal_masuk_akhir
-                j_pulang_mulai = kelas_siswa.jadwal_pulang_mulai
-                j_pulang_akhir = kelas_siswa.jadwal_pulang_akhir
-                sesi_obj = None
-            else:
-                # Fallback Waktu Operasional jika belum ada kelas
-                waktu_op = WaktuOperasional.get_solo()
-                j_masuk_mulai = waktu_op.jam_masuk_mulai
-                j_masuk_akhir = waktu_op.jam_masuk_akhir
-                j_pulang_mulai = waktu_op.jam_pulang_mulai
-                j_pulang_akhir = waktu_op.jam_pulang_akhir
-                sesi_obj = None
-
             # Cek apakah ada JADWAL KHUSUS hari ini (Event/Pulang Cepat Masal)
             # Prioritas cek: 1. Per Kelas, 2. Per Jenjang, 3. Semua Sekolah
             jadwal_khusus = None
@@ -97,18 +56,8 @@ class RfidScanView(APIView):
                     tanggal=today, aktif=True, cakupan='semua'
                 ).first()
 
-            is_event_khusus = False
-            alasan_khusus = ""
-            if jadwal_khusus:
-                # Timpa jam mulai & akhir pulang dengan jadwal khusus
-                j_pulang_mulai = jadwal_khusus.jam_pulang_mulai
-                if jadwal_khusus.jam_pulang_akhir:
-                    j_pulang_akhir = jadwal_khusus.jam_pulang_akhir
-                is_event_khusus = True
-                alasan_khusus = jadwal_khusus.alasan
-
-            # Cek riwayat absensi siswa hari ini
-            open_absensi = Absensi.objects.filter(
+            # Cek riwayat absensi siswa hari ini yang belum pulang
+            open_absensi = Absensi.objects.select_related('sesi').filter(
                 siswa=siswa,
                 tanggal=today,
                 jam_keluar__isnull=True
@@ -118,6 +67,26 @@ class RfidScanView(APIView):
             # KASUS A: SUDAH ABSEN MASUK -> PROSES PULANG
             # ==========================================
             if open_absensi:
+                # Tentukan jadwal pulang dari sesi saat masuk (bukan sesi lain)
+                if open_absensi.sesi:
+                    j_pulang_mulai = open_absensi.sesi.jam_pulang_mulai
+                    j_pulang_akhir = open_absensi.sesi.jam_pulang_akhir
+                elif kelas_siswa:
+                    j_pulang_mulai = kelas_siswa.jadwal_pulang_mulai
+                    j_pulang_akhir = kelas_siswa.jadwal_pulang_akhir
+                else:
+                    waktu_op = WaktuOperasional.get_solo()
+                    j_pulang_mulai = waktu_op.jam_pulang_mulai
+                    j_pulang_akhir = waktu_op.jam_pulang_akhir
+
+                is_event_khusus = False
+                alasan_khusus = ""
+                if jadwal_khusus:
+                    j_pulang_mulai = jadwal_khusus.jam_pulang_mulai
+                    if jadwal_khusus.jam_pulang_akhir:
+                        j_pulang_akhir = jadwal_khusus.jam_pulang_akhir
+                    is_event_khusus = True
+                    alasan_khusus = jadwal_khusus.alasan
                 # Hitung selisih menit sejak masuk (proteksi tap ganda tidak sengaja dalam 10 menit)
                 menit_sejak_masuk = 999
                 if open_absensi.jam_masuk:
@@ -197,13 +166,21 @@ class RfidScanView(APIView):
             # ==========================================
             # KASUS B: BELUM ABSEN MASUK -> PROSES MASUK
             # ==========================================
-            # Cek apakah sudah pernah absen lengkap hari ini (masuk & pulang selesai)
-            absen_selesai = Absensi.objects.filter(
-                siswa=siswa,
-                tanggal=today,
-                jam_keluar__isnull=False
-            ).first()
-            if absen_selesai:
+            waktu_op = WaktuOperasional.get_solo() if kelas_siswa is None else None
+            slots = build_class_schedule_slots(kelas_siswa, waktu_operasional=waktu_op)
+
+            absen_hari_ini = list(Absensi.objects.filter(siswa=siswa, tanggal=today))
+            completed_sesi_ids = {a.sesi_id for a in absen_hari_ini if a.sesi_id is not None}
+            reguler_completed = any(a.sesi_id is None for a in absen_hari_ini)
+
+            active_slot, reason_code, next_slot = pick_active_slot(
+                slots,
+                current_time,
+                completed_sesi_ids=completed_sesi_ids,
+                reguler_completed=reguler_completed,
+            )
+
+            if reason_code == 'all_done':
                 return Response({
                     "status": "info",
                     "code": "already_completed",
@@ -214,10 +191,9 @@ class RfidScanView(APIView):
                     "message": f"{siswa.nama} sudah menyelesaikan absensi masuk dan pulang hari ini."
                 }, status=status.HTTP_200_OK)
 
-            # Validasi apakah terlalu awal sebelum batas absen masuk
-            if current_time < j_masuk_mulai:
-                jam_buka_str = j_masuk_mulai.strftime('%H:%M')
-                msg = f"Belum waktunya absen masuk. Absen masuk dibuka jam {jam_buka_str}."
+            if reason_code == 'too_early' and next_slot:
+                jam_buka_str = next_slot['jam_masuk_mulai'].strftime('%H:%M')
+                msg = f"Belum waktunya absen masuk ({next_slot['nama']}). Absen masuk dibuka jam {jam_buka_str}."
                 return Response({
                     "status": "warning",
                     "code": "too_early_entry",
@@ -227,6 +203,9 @@ class RfidScanView(APIView):
                     "mode": "Peringatan",
                     "message": msg
                 }, status=status.HTTP_200_OK)
+
+            j_masuk_akhir = active_slot['jam_masuk_akhir']
+            sesi_obj = active_slot['sesi_obj']
 
             # Tentukan status kehadiran masuk (Tepat Waktu vs Terlambat)
             if current_time <= j_masuk_akhir:

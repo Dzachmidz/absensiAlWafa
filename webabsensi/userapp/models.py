@@ -1,8 +1,17 @@
 from django.db import models
 from django.core.files.base import ContentFile
+from django.utils import timezone
 from PIL import Image, ImageOps
 import datetime
 import io
+
+
+def _default_local_date():
+    return timezone.localdate()
+
+
+def _default_local_time():
+    return timezone.localtime(timezone.now()).time()
 
 try:
     from rembg import remove
@@ -194,9 +203,9 @@ class Absensi(models.Model):
         Siswa, on_delete=models.CASCADE, related_name='absensi_siswa')
     sesi = models.ForeignKey(
         JadwalSesi, on_delete=models.SET_NULL, null=True, blank=True, related_name='absensi_sesi')
-    tanggal = models.DateField(auto_now_add=True)
+    tanggal = models.DateField(default=_default_local_date)
     hari = models.CharField(max_length=20, blank=True)
-    jam_masuk = models.TimeField(auto_now_add=True)
+    jam_masuk = models.TimeField(default=_default_local_time)
     jam_keluar = models.TimeField(null=True, blank=True)
     status_kehadiran = models.CharField(
         # Telat, Tepat Waktu, dll
@@ -205,17 +214,9 @@ class Absensi(models.Model):
     created_at = models.DateTimeField(auto_now=True)
 
     def save(self, *args, **kwargs):
-        # Otomatis isi nama hari jika belum diisi
+        # Otomatis isi nama hari (WIB) jika belum diisi
         if not self.id and not self.hari:
-            # Gunakan locale indo jika memungkinkan, atau translate manual nanti
-            import locale
-            try:
-                # locale.setlocale(locale.LC_TIME, 'id_ID.UTF-8')
-                # Hati-hati dengan locale di server yang belum terinstall
-                pass
-            except:
-                pass
-            self.hari = datetime.datetime.now().strftime("%A")
+            self.hari = timezone.localtime(timezone.now()).strftime("%A")
         super().save(*args, **kwargs)
 
     def __str__(self):
