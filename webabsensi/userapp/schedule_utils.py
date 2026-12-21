@@ -15,7 +15,7 @@ def _time_to_minutes(t):
     return t.hour * 60 + t.minute
 
 
-def build_class_schedule_slots(kelas_siswa, waktu_operasional=None):
+def build_class_schedule_slots(kelas_siswa, waktu_opertasional=None):
     """Kembalikan daftar slot jadwal terurut berdasarkan jam_masuk_mulai.
 
     Setiap item berupa dict:
